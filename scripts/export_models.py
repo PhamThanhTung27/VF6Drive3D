@@ -37,13 +37,23 @@ def download_depth_anything_v2() -> None:
     from huggingface_hub import snapshot_download
 
     print("[2/2] Downloading Apple's official DepthAnythingV2Small CoreML model...")
-    target_dir = MODELS_DIR / "depth_anything_v2_small"
+    tmp_dir = MODELS_DIR / "_tmp_depth_anything_v2_small"
+    if tmp_dir.exists():
+        shutil.rmtree(tmp_dir)
+
     snapshot_download(
         repo_id="apple/coreml-depth-anything-v2-small",
-        local_dir=str(target_dir),
+        local_dir=str(tmp_dir),
         allow_patterns=["*DepthAnythingV2SmallF16.mlpackage*"],
     )
-    print(f"    Downloaded -> {target_dir}")
+
+    downloaded = tmp_dir / "DepthAnythingV2SmallF16.mlpackage"
+    target = MODELS_DIR / "DepthAnythingV2SmallF16.mlpackage"
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.move(str(downloaded), str(target))
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    print(f"    Saved -> {target}")
 
 
 if __name__ == "__main__":
