@@ -29,13 +29,13 @@ jobs:
         run: brew install xcodegen
 
       - name: Set up Python 3.11 for CoreML export
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bundle_coreml_models }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.bundle_coreml_models) || contains(github.event.head_commit.message, '[full-ipa]') }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Export CoreML models (YOLOv11n + DepthAnythingV2SmallF16)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bundle_coreml_models }}
+        if: ${{ (github.event_name == 'workflow_dispatch' && inputs.bundle_coreml_models) || contains(github.event.head_commit.message, '[full-ipa]') }}
         run: |
           python -m venv .venv
           source .venv/bin/activate
