@@ -37,10 +37,18 @@ struct TrackedObject3D: Identifiable {
     var trafficLightColor: TrafficLightColor? = nil
 }
 
+struct DetectionBox2D: Identifiable {
+    let id = UUID()
+    let kind: RoadObjectKind
+    /// Normalized top-left rect (0...1) for drawing directly over the Cam PiP preview
+    let rect: CGRect
+}
+
 /// Runs YOLOv11s (with YOLOv11n fallback), DepthAnythingV2SmallF16, Traffic Light Color classifier,
 /// and real-time LaneDetector asynchronously on Apple Neural Engine.
 final class VisionPipeline: ObservableObject {
     @Published var trackedObjects: [TrackedObject3D] = []
+    @Published var latestBoxes2D: [DetectionBox2D] = []
     @Published var laneState: DetectedLaneState = DetectedLaneState()
     @Published var activeTrafficLight: TrafficLightColor? = nil
     @Published var inferenceFps: Int = 0
@@ -217,21 +225,35 @@ final class VisionPipeline: ObservableObject {
                     let confidence: Float
                     let u: Float
                     let v: Float
+                    let boxHeightNorm: Float
                     let rawIPM: Projector3D.ProjectedPoint?
                     let invDepth: Float?
                     let trafficColor: TrafficLightColor?
                 }
 
                 var candidates: [CandidateDetection] = []
+                var boxes2D: [DetectionBox2D] = []
                 candidates.reserveCapacity(observations.count)
 
+                let hFovRad = frame.extrinsics.horizontalFOVDegrees * .pi / 180.0
+                let twoTanHalfVFov = 2.0 * (tan(hFovRad / 2.0) / max(0.5, aspectRatio))
+
                 for obs in observations {
-                    guard let top = obs.labels.first, top.confidence > 0.34 else { continue }
+                    guard let top = obs.labels.first, top.confidence > 0.28 else { continue }
                     guard let kind = Self.mapCocoLabel(top.identifier) else { continue }
 
                     let isElevated = (kind == .trafficLight || kind == .stopSign)
                     let u = Float(obs.boundingBox.midX)
                     let v = Float(1.0 - obs.boundingBox.minY)
+                    let boxH = max(0.02, Float(obs.boundingBox.height))
+
+                    let topLeftRect = CGRect(
+                        x: obs.boundingBox.minX,
+                        y: 1.0 - obs.boundingBox.maxY,
+                        width: obs.boundingBox.width,
+                        height: obs.boundingBox.height
+                    )
+                    boxes2D.append(DetectionBox2D(kind: kind, rect: topLeftRect))
 
                     let rawIPM = self.projector.projectToVehicleFrame(
                         u: u,
@@ -255,6 +277,7 @@ final class VisionPipeline: ObservableObject {
                             confidence: top.confidence,
                             u: u,
                             v: v,
+                            boxHeightNorm: boxH,
                             rawIPM: rawIPM,
                             invDepth: invDepth,
                             trafficColor: lightColor
@@ -269,8 +292,8 @@ final class VisionPipeline: ObservableObject {
                        let invD = c.invDepth,
                        invD > 0.05,
                        c.v < 0.92,
-                       ipm.cameraForwardMeters >= 2.0,
-                       ipm.cameraForwardMeters <= 32.0 {
+                       ipm.cameraForwardMeters >= 1.5,
+                       ipm.cameraForwardMeters <= 35.0 {
                         scaleSamples.append(ipm.cameraForwardMeters * invD)
                     }
                 }
@@ -296,6 +319,10 @@ final class VisionPipeline: ObservableObject {
                         return scale / invD
                     }()
 
+                    // Pinhole size-prior fallback so objects still render in 3D when tested handheld/indoors
+                    let expectedHeight = Self.typicalHeightMeters(for: c.kind)
+                    let boxDepthFallback = expectedHeight / max(0.04, c.boxHeightNorm * twoTanHalfVFov)
+
                     guard let pos = self.projector.projectToVehicleFrame(
                         u: c.u,
                         v: c.v,
@@ -304,6 +331,7 @@ final class VisionPipeline: ObservableObject {
                         cameraHeightMeters: effectiveHeight,
                         pitchDownRadians: effectivePitchDownRad,
                         fusedCameraDepthMeters: metricDepth,
+                        fallbackBoxDepthMeters: boxDepthFallback,
                         isElevatedObject: isElevated
                     ) else {
                         return nil
@@ -333,9 +361,13 @@ final class VisionPipeline: ObservableObject {
 
                 self.updateFpsCounter()
 
+                let isWide = (frame.extrinsics.position == .frontWide || frame.extrinsics.position == .front)
                 DispatchQueue.main.async {
                     self.trackedObjects = smoothed
                     self.activeTrafficLight = dominantLight
+                    if isWide {
+                        self.latestBoxes2D = boxes2D
+                    }
                     if let updatedLanes {
                         self.laneState = updatedLanes
                     }
@@ -356,6 +388,17 @@ final class VisionPipeline: ObservableObject {
             DispatchQueue.main.async {
                 self.inferenceFps = fps
             }
+        }
+    }
+
+    private static func typicalHeightMeters(for kind: RoadObjectKind) -> Float {
+        switch kind {
+        case .car: return 1.50
+        case .motorbike: return 1.35
+        case .truck: return 2.85
+        case .person: return 1.70
+        case .trafficLight: return 0.90
+        case .stopSign: return 0.75
         }
     }
 

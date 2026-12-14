@@ -74,15 +74,36 @@ struct DrivingHUDView: View {
                         }
 
                         if showPiP, let cgImage = cameraManager.latestPreviewImage {
-                            Image(decorative: cgImage, scale: 1.0)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 176, height: 99)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12)
-                                        .stroke(.white.opacity(0.25), lineWidth: 1)
-                                )
+                            ZStack {
+                                Image(decorative: cgImage, scale: 1.0)
+                                    .resizable()
+                                    .scaledToFill()
+
+                                // Live 2D YOLO detection boxes overlaid on Cam PiP
+                                GeometryReader { geo in
+                                    ForEach(visionPipeline.latestBoxes2D) { box in
+                                        Rectangle()
+                                            .stroke(
+                                                box.kind == .motorbike ? Color.orange : Color.cyan,
+                                                lineWidth: 1.5
+                                            )
+                                            .frame(
+                                                width: box.rect.width * geo.size.width,
+                                                height: box.rect.height * geo.size.height
+                                            )
+                                            .position(
+                                                x: box.rect.midX * geo.size.width,
+                                                y: box.rect.midY * geo.size.height
+                                            )
+                                    }
+                                }
+                            }
+                            .frame(width: 176, height: 99)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(.white.opacity(0.25), lineWidth: 1)
+                            )
                         }
                     }
 
@@ -102,6 +123,9 @@ struct DrivingHUDView: View {
                         )
                         Text("•")
                         Text("\(visionPipeline.inferenceFps) FPS")
+                            .monospacedDigit()
+                        Text("•")
+                        Text("\(visionPipeline.trackedObjects.count) vật thể")
                             .monospacedDigit()
                     }
                     .font(.caption.monospaced())

@@ -143,8 +143,8 @@ struct CameraExtrinsics: Hashable {
         pitchDownDegrees: 0.0,
         horizontalFOVDegrees: 75.0,
         cropROI: CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0),
-        minRangeMeters: 2.5,
-        maxRangeMeters: 45.0
+        minRangeMeters: 0.8,
+        maxRangeMeters: 50.0
     )
 
     /// Built-in iPhone 17 Pro Max Ultra Wide 120° mounted on dashboard.

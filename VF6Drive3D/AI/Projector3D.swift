@@ -30,6 +30,7 @@ struct Projector3D {
         cameraHeightMeters: Float,
         pitchDownRadians: Float,
         fusedCameraDepthMeters: Float? = nil,
+        fallbackBoxDepthMeters: Float? = nil,
         isElevatedObject: Bool = false
     ) -> ProjectedPoint? {
         let hFovRad = extrinsics.horizontalFOVDegrees * .pi / 180.0
@@ -63,8 +64,13 @@ struct Projector3D {
             }
         } else if let ipmZ {
             zCam = ipmZ
+        } else if let boxZ = fallbackBoxDepthMeters,
+                  boxZ.isFinite,
+                  boxZ >= 0.8,
+                  boxZ <= 55.0 {
+            // Fallback when camera is tilted slightly up or tested handheld/indoors
+            zCam = boxZ
         } else if isElevatedObject {
-            // Reasonable default forward distance for overhead traffic lights / signs if depth not yet calibrated
             zCam = 18.0
         } else {
             return nil
