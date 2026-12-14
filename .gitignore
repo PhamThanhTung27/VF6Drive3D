@@ -1,0 +1,11 @@
+.venv/
+models/
+build/
+Payload/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+*.ipa
+*.pt
+.DS_Store
+__pycache__/

@@ -1,0 +1,66 @@
+name: Build iOS IPA (VF6Drive3D)
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+    inputs:
+      bundle_coreml_models:
+        description: "Export & bundle YOLOv11n + DepthAnythingV2SmallF16 CoreML models into IPA"
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer || true
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Export CoreML models (YOLOv11n + DepthAnythingV2SmallF16)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bundle_coreml_models }}
+        run: |
+          python3 -m venv .venv
+          source .venv/bin/activate
+          pip install --upgrade pip
+          pip install ultralytics huggingface_hub coremltools
+          python scripts/export_models.py
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release .app for iPhone/iPad (arm64)
+        run: |
+          xcodebuild \
+            -project VF6Drive3D.xcodeproj \
+            -scheme VF6Drive3D \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            clean build
+
+      - name: Package unsigned IPA (ready for Sideloadly / AltServer)
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/VF6Drive3D.app Payload/
+          zip -r VF6Drive3D.ipa Payload
+
+      - name: Upload VF6Drive3D.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VF6Drive3D-ipa
+          path: VF6Drive3D.ipa
+          retention-days: 14

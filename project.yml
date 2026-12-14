@@ -1,0 +1,32 @@
+name: VF6Drive3D
+options:
+  bundleIdPrefix: com.vf6drive3d
+  deploymentTarget:
+    iOS: "18.0"
+  xcodeVersion: "16.0"
+
+targets:
+  VF6Drive3D:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: VF6Drive3D
+        excludes:
+          - Info.plist
+      - path: models
+        optional: true
+    info:
+      path: VF6Drive3D/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.vf6drive3d.app
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SUPPORTS_MACCATALYST: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+      configs:
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: -O
+          SWIFT_COMPILATION_MODE: wholemodule
