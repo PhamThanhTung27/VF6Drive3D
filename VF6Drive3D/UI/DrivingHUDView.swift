@@ -9,8 +9,8 @@ struct DrivingHUDView: View {
     @State private var showCalibration = false
     @State private var isHybridMapEnabled = true
 
-    private var nearestObject: TrackedObject3D? {
-        visionPipeline.trackedObjects.first
+    private var nearestVehicle: TrackedObject3D? {
+        visionPipeline.trackedObjects.first(where: { $0.kind != .trafficLight && $0.kind != .stopSign })
     }
 
     var body: some View {
@@ -24,38 +24,43 @@ struct DrivingHUDView: View {
                 )
             }
 
-            // 60 FPS 3D Driving Scene + Floating Distance Labels
+            // 60 FPS Full Tesla FSD 3D Driving Scene + Interactive Orbit Camera + Floating Distance Labels
             DrivingWorldView(
                 trackedObjects: visionPipeline.trackedObjects,
+                laneState: visionPipeline.laneState,
                 yawRateRadPerSec: telemetry.yawRateRadPerSec,
                 speedKmh: telemetry.speedKmh,
                 isHybridMapEnabled: isHybridMapEnabled
             )
             .ignoresSafeArea()
 
-            // Minimalist Automotive HUD Overlay
+            // Minimalist Tesla-Style Automotive HUD Overlay
             VStack {
                 HStack(alignment: .top) {
-                    // Left: Speedometer + Proximity Warning + Optional Live Camera PiP
+                    // Left: Speedometer + Traffic Light Pill + Proximity Alert + Optional Live Camera PiP
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text("\(telemetry.speedKmh)")
-                                .font(.system(size: 46, weight: .bold, design: .rounded))
+                                .font(.system(size: 50, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                             Text("km/h")
                                 .font(.headline)
                                 .foregroundStyle(.secondary)
-                            Text("D")
+                            Text(telemetry.speedKmh == 0 ? "P" : "D")
                                 .font(.headline.bold())
-                                .padding(.horizontal, 8)
+                                .padding(.horizontal, 9)
                                 .padding(.vertical, 3)
                                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 6))
+
+                            if let light = visionPipeline.activeTrafficLight {
+                                TrafficLightPill(color: light)
+                            }
                         }
 
-                        if let nearest = nearestObject, nearest.clearanceMeters < 3.0 {
+                        if let nearest = nearestVehicle, nearest.clearanceMeters < 3.2 {
                             HStack(spacing: 6) {
                                 Image(systemName: "exclamationmark.triangle.fill")
-                                Text(String(format: "Vật cản gần nhất: %.1fm", nearest.clearanceMeters))
+                                Text(String(format: "Cảnh báo gần: %.1fm", nearest.clearanceMeters))
                                     .font(.caption.bold())
                                     .monospacedDigit()
                             }
@@ -63,7 +68,7 @@ struct DrivingHUDView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
                             .background(
-                                (nearest.clearanceMeters < 1.8 ? Color.red : Color.orange).opacity(0.85),
+                                (nearest.clearanceMeters < 1.8 ? Color.red : Color.orange).opacity(0.88),
                                 in: Capsule()
                             )
                         }
@@ -90,7 +95,11 @@ struct DrivingHUDView: View {
                             .frame(width: 8, height: 8)
                         Text(cameraManager.inputMode.badgeText)
                         Text("•")
-                        Text(visionPipeline.isDepthModelLoaded ? "YOLO+Depth" : (visionPipeline.isYoloModelLoaded ? "YOLO+IPM" : "No Model"))
+                        Text(
+                            visionPipeline.isDepthModelLoaded
+                                ? "\(visionPipeline.yoloModelLabel)+Depth"
+                                : visionPipeline.yoloModelLabel
+                        )
                         Text("•")
                         Text("\(visionPipeline.inferenceFps) FPS")
                             .monospacedDigit()
@@ -127,10 +136,13 @@ struct DrivingHUDView: View {
                                 .frame(width: 165, alignment: .leading)
                             Slider(value: $visionPipeline.pitchOffsetDegrees, in: -12...12, step: 0.5)
                         }
+                        Text("Mẹo: Kéo tay trên màn hình để xoay góc 3D quanh xe VF6 • Chạm đúp để về góc lái.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                     .font(.caption)
                     .padding(14)
-                    .frame(maxWidth: 440)
+                    .frame(maxWidth: 460)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
                     .padding(.bottom, 8)
                 }
@@ -174,5 +186,23 @@ struct DrivingHUDView: View {
         .onAppear {
             cameraManager.isPiPEnabled = showPiP
         }
+    }
+}
+
+private struct TrafficLightPill: View {
+    let color: TrafficLightColor
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(color == .red ? Color.red : Color.white.opacity(0.18)).frame(width: 8, height: 8)
+            Circle().fill(color == .yellow ? Color.yellow : Color.white.opacity(0.18)).frame(width: 8, height: 8)
+            Circle().fill(color == .green ? Color.green : Color.white.opacity(0.18)).frame(width: 8, height: 8)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.black.opacity(0.72), in: Capsule())
+        .overlay(
+            Capsule().stroke(Color.white.opacity(0.25), lineWidth: 1)
+        )
     }
 }

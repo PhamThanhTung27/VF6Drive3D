@@ -29,7 +29,8 @@ struct Projector3D {
         extrinsics: CameraExtrinsics,
         cameraHeightMeters: Float,
         pitchDownRadians: Float,
-        fusedCameraDepthMeters: Float? = nil
+        fusedCameraDepthMeters: Float? = nil,
+        isElevatedObject: Bool = false
     ) -> ProjectedPoint? {
         let hFovRad = extrinsics.horizontalFOVDegrees * .pi / 180.0
         let halfHFovTan = tan(hFovRad / 2.0)
@@ -41,7 +42,7 @@ struct Projector3D {
         let downAngle = pitchRelRad + pitchDownRadians
 
         let ipmZ: Float? = {
-            guard downAngle > 0.018 else { return nil }
+            guard !isElevatedObject, downAngle > 0.018 else { return nil }
             let z = cameraHeightMeters / tan(downAngle)
             guard z.isFinite, z >= extrinsics.minRangeMeters, z <= extrinsics.maxRangeMeters else {
                 return nil
@@ -53,9 +54,8 @@ struct Projector3D {
         if let depthZ = fusedCameraDepthMeters,
            depthZ.isFinite,
            depthZ >= extrinsics.minRangeMeters,
-           depthZ <= extrinsics.maxRangeMeters {
+           depthZ <= max(extrinsics.maxRangeMeters, 55.0) {
             if let ipmZ {
-                // Near bottom edge of frame, wheels are often clipped -> trust Depth more
                 let depthWeight: Float = (v >= 0.93) ? 0.85 : 0.60
                 zCam = depthZ * depthWeight + ipmZ * (1.0 - depthWeight)
             } else {
@@ -63,6 +63,9 @@ struct Projector3D {
             }
         } else if let ipmZ {
             zCam = ipmZ
+        } else if isElevatedObject {
+            // Reasonable default forward distance for overhead traffic lights / signs if depth not yet calibrated
+            zCam = 18.0
         } else {
             return nil
         }
@@ -94,9 +97,8 @@ struct Projector3D {
     }
 }
 
-/// 1-to-1 greedy nearest-neighbor tracker with Exponential Moving Average (EMA) smoothing
-/// and short-TTL multi-camera fusion so alternating lenses (Wide + Ultra Wide or 4-cam 360°)
-/// merge seamlessly without flickering or duplicate UUID collisions.
+/// 1-to-1 greedy nearest-neighbor tracker with Exponential Moving Average (EMA) smoothing,
+/// velocity-based yaw heading estimation, and short-TTL multi-camera fusion.
 final class ObjectTracker {
     private struct TrackState {
         var object: TrackedObject3D
@@ -105,9 +107,8 @@ final class ObjectTracker {
     }
 
     private var tracks: [UUID: TrackState] = [:]
-    private let alpha: Float = 0.38
+    private let alpha: Float = 0.36
     private let matchThresholdMeters: Float = 2.8
-    /// Keeps objects from other lenses alive briefly while lenses alternate (~30 FPS total).
     private let crossLensTTL: CFTimeInterval = 0.40
 
     func update(
@@ -115,13 +116,11 @@ final class ObjectTracker {
         source: CameraMountPosition,
         timestamp: CFTimeInterval
     ) -> [TrackedObject3D] {
-        // Expire stale tracks from all cameras
         tracks = tracks.filter { (_, state) in
-            let maxAge = (state.source == source) ? 0.20 : crossLensTTL
+            let maxAge = (state.source == source) ? 0.22 : crossLensTTL
             return (timestamp - state.lastSeen) <= maxAge
         }
 
-        // Build all candidate (detectionIndex, trackID, distance) pairs and greedily assign 1-to-1
         var candidates: [(detIdx: Int, trackID: UUID, dist: Float)] = []
         for (idx, det) in detections.enumerated() {
             for (trackID, state) in tracks where state.object.kind == det.kind {
@@ -150,24 +149,39 @@ final class ObjectTracker {
             let smoothZ = existing.object.zMeters * (1 - alpha) + det.zMeters * alpha
             let clearance = Projector3D.bumperClearance(x: smoothX, z: smoothZ)
 
+            // Estimate subtle heading yaw when object moves laterally (e.g., lane change / crossing)
+            let dx = smoothX - existing.object.xMeters
+            let dz = smoothZ - existing.object.zMeters
+            let stepDist = hypot(dx, dz)
+            var yawRad = existing.object.yawRadians
+            if det.kind == .car || det.kind == .motorbike || det.kind == .truck {
+                if stepDist > 0.12 {
+                    let rawYaw = atan2(dx, max(0.25, abs(dz)))
+                    let clampedYaw = max(-0.65, min(0.65, rawYaw))
+                    yawRad = yawRad * 0.85 + clampedYaw * 0.15
+                } else {
+                    yawRad *= 0.92
+                }
+            }
+
             let updated = TrackedObject3D(
                 id: existing.object.id,
                 kind: det.kind,
                 xMeters: smoothX,
                 zMeters: smoothZ,
                 clearanceMeters: clearance,
+                yawRadians: yawRad,
                 confidence: det.confidence,
-                source: source
+                source: source,
+                trafficLightColor: det.trafficLightColor ?? existing.object.trafficLightColor
             )
             tracks[pair.trackID] = TrackState(object: updated, source: source, lastSeen: timestamp)
         }
 
-        // Create new tracks for unmatched detections
         for (idx, det) in detections.enumerated() where !matchedDetIndices.contains(idx) {
             tracks[det.id] = TrackState(object: det, source: source, lastSeen: timestamp)
         }
 
-        // Drop tracks belonging to this same camera that were missed for > 0.18s
         tracks = tracks.filter { (id, state) in
             if state.source == source && !matchedTrackIDs.contains(id) {
                 return (timestamp - state.lastSeen) <= 0.18

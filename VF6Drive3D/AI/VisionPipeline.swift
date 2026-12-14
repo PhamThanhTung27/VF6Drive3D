@@ -10,6 +10,15 @@ enum RoadObjectKind: String {
     case motorbike
     case truck
     case person
+    case trafficLight
+    case stopSign
+}
+
+enum TrafficLightColor: String {
+    case red
+    case yellow
+    case green
+    case unknown
 }
 
 struct TrackedObject3D: Identifiable {
@@ -21,15 +30,21 @@ struct TrackedObject3D: Identifiable {
     var zMeters: Float
     /// Shortest distance from VF6 bumper/body perimeter (meters)
     var clearanceMeters: Float
+    /// Estimated heading yaw in radians (0 = aligned with VF6 forward axis)
+    var yawRadians: Float = 0
     let confidence: Float
     let source: CameraMountPosition
+    var trafficLightColor: TrafficLightColor? = nil
 }
 
-/// Runs YOLOv11n and DepthAnythingV2SmallF16 asynchronously on Apple Neural Engine,
-/// fusing monocular relative depth with online-calibrated ground-plane IPM.
+/// Runs YOLOv11s (with YOLOv11n fallback), DepthAnythingV2SmallF16, Traffic Light Color classifier,
+/// and real-time LaneDetector asynchronously on Apple Neural Engine.
 final class VisionPipeline: ObservableObject {
     @Published var trackedObjects: [TrackedObject3D] = []
+    @Published var laneState: DetectedLaneState = DetectedLaneState()
+    @Published var activeTrafficLight: TrafficLightColor? = nil
     @Published var inferenceFps: Int = 0
+    @Published var yoloModelLabel: String = "Loading..."
     @Published var isYoloModelLoaded: Bool = false
     @Published var isDepthModelLoaded: Bool = false
 
@@ -62,9 +77,9 @@ final class VisionPipeline: ObservableObject {
     private var depthRequest: VNCoreMLRequest?
     private let projector = Projector3D()
     private let tracker = ObjectTracker()
+    private let laneDetector = LaneDetector()
 
-    /// Online-calibrated scale factor per camera lens converting DepthAnythingV2 inverse depth -> meters:
-    /// metricDepth ≈ scale / max(invDepth, eps)
+    /// Online-calibrated scale factor per camera lens converting DepthAnythingV2 inverse depth -> meters.
     private var depthScaleByCamera: [CameraMountPosition: Float] = [:]
 
     private var frameCount = 0
@@ -88,19 +103,21 @@ final class VisionPipeline: ObservableObject {
         config.computeUnits = .cpuAndNeuralEngine
 
         var loadedYolo: VNCoreMLRequest?
+        var loadedYoloName = "No Model"
         var loadedDepth: VNCoreMLRequest?
 
-        // 1. Load YOLOv11n object detector
-        if let modelURL = findCompiledModel(named: ["yolo11n", "YOLOv11n"]),
+        // 1. Prefer high-accuracy YOLOv11s, fallback to YOLOv11n
+        if let (modelURL, name) = findCompiledModelWithName(candidates: ["yolo11s", "YOLOv11s", "yolo11n", "YOLOv11n"]),
            let mlModel = try? MLModel(contentsOf: modelURL, configuration: config),
            let vnModel = try? VNCoreMLModel(for: mlModel) {
             let req = VNCoreMLRequest(model: vnModel)
             req.imageCropAndScaleOption = .scaleFill
             loadedYolo = req
+            loadedYoloName = name.uppercased()
         }
 
         // 2. Load DepthAnythingV2SmallF16 monocular depth estimator
-        if let depthURL = findCompiledModel(named: [
+        if let (depthURL, _) = findCompiledModelWithName(candidates: [
             "DepthAnythingV2SmallF16",
             "DepthAnythingV2SmallF16P8",
             "DepthAnythingV2Small",
@@ -118,15 +135,16 @@ final class VisionPipeline: ObservableObject {
         lock.unlock()
 
         DispatchQueue.main.async { [weak self] in
+            self?.yoloModelLabel = loadedYoloName
             self?.isYoloModelLoaded = (loadedYolo != nil)
             self?.isDepthModelLoaded = (loadedDepth != nil)
         }
     }
 
-    private func findCompiledModel(named candidates: [String]) -> URL? {
+    private func findCompiledModelWithName(candidates: [String]) -> (URL, String)? {
         for name in candidates {
             if let url = Bundle.main.url(forResource: name, withExtension: "mlmodelc") {
-                return url
+                return (url, name)
             }
         }
         return nil
@@ -173,6 +191,18 @@ final class VisionPipeline: ObservableObject {
                 }
             }()
 
+            // Real-time road lane detection on Wide camera frames
+            var updatedLanes: DetectedLaneState?
+            if frame.extrinsics.position == .frontWide || frame.extrinsics.position == .front {
+                updatedLanes = self.laneDetector.detect(
+                    pixelBuffer: frame.pixelBuffer,
+                    extrinsics: frame.extrinsics,
+                    cameraHeightMeters: effectiveHeight,
+                    pitchDownRadians: effectivePitchDownRad,
+                    projector: self.projector
+                )
+            }
+
             let handler = VNImageRequestHandler(cvPixelBuffer: frame.pixelBuffer, orientation: .up)
             var requests: [VNRequest] = [yoloRequest]
             if let depthReq { requests.append(depthReq) }
@@ -182,7 +212,6 @@ final class VisionPipeline: ObservableObject {
                 let observations = (yoloRequest.results as? [VNRecognizedObjectObservation]) ?? []
                 let depthSampler = depthReq.flatMap { DepthMapSampler(observation: $0.results?.first) }
 
-                // Pass 1: Extract YOLO detections + raw IPM distance + relative inverse depth
                 struct CandidateDetection {
                     let kind: RoadObjectKind
                     let confidence: Float
@@ -190,17 +219,19 @@ final class VisionPipeline: ObservableObject {
                     let v: Float
                     let rawIPM: Projector3D.ProjectedPoint?
                     let invDepth: Float?
+                    let trafficColor: TrafficLightColor?
                 }
 
                 var candidates: [CandidateDetection] = []
                 candidates.reserveCapacity(observations.count)
 
                 for obs in observations {
-                    guard let top = obs.labels.first, top.confidence > 0.35 else { continue }
+                    guard let top = obs.labels.first, top.confidence > 0.34 else { continue }
                     guard let kind = Self.mapCocoLabel(top.identifier) else { continue }
 
+                    let isElevated = (kind == .trafficLight || kind == .stopSign)
                     let u = Float(obs.boundingBox.midX)
-                    let v = Float(1.0 - obs.boundingBox.minY) // top-down normalized v
+                    let v = Float(1.0 - obs.boundingBox.minY)
 
                     let rawIPM = self.projector.projectToVehicleFrame(
                         u: u,
@@ -209,10 +240,15 @@ final class VisionPipeline: ObservableObject {
                         extrinsics: frame.extrinsics,
                         cameraHeightMeters: effectiveHeight,
                         pitchDownRadians: effectivePitchDownRad,
-                        fusedCameraDepthMeters: nil
+                        fusedCameraDepthMeters: nil,
+                        isElevatedObject: isElevated
                     )
 
                     let invDepth = depthSampler?.sampleMedianInverseDepth(inVisionBox: obs.boundingBox)
+                    let lightColor: TrafficLightColor? = (kind == .trafficLight)
+                        ? Self.classifyTrafficLightColor(pixelBuffer: frame.pixelBuffer, visionBox: obs.boundingBox)
+                        : nil
+
                     candidates.append(
                         CandidateDetection(
                             kind: kind,
@@ -220,14 +256,15 @@ final class VisionPipeline: ObservableObject {
                             u: u,
                             v: v,
                             rawIPM: rawIPM,
-                            invDepth: invDepth
+                            invDepth: invDepth,
+                            trafficColor: lightColor
                         )
                     )
                 }
 
-                // Pass 2: Online scale calibration anchoring DepthAnythingV2 to confident IPM points
+                // Online per-lens depth scale calibration anchored to confident ground-plane IPM points
                 var scaleSamples: [Float] = []
-                for c in candidates {
+                for c in candidates where c.kind != .trafficLight && c.kind != .stopSign {
                     if let ipm = c.rawIPM,
                        let invD = c.invDepth,
                        invD > 0.05,
@@ -249,9 +286,9 @@ final class VisionPipeline: ObservableObject {
                     }
                 }
 
-                // Pass 3: Fuse calibrated Depth + IPM into final 3D coordinates
                 let activeScale = self.depthScaleByCamera[frame.extrinsics.position]
                 let raw3D: [TrackedObject3D] = candidates.compactMap { c in
+                    let isElevated = (c.kind == .trafficLight || c.kind == .stopSign)
                     let metricDepth: Float? = {
                         guard let scale = activeScale,
                               let invD = c.invDepth,
@@ -266,7 +303,8 @@ final class VisionPipeline: ObservableObject {
                         extrinsics: frame.extrinsics,
                         cameraHeightMeters: effectiveHeight,
                         pitchDownRadians: effectivePitchDownRad,
-                        fusedCameraDepthMeters: metricDepth
+                        fusedCameraDepthMeters: metricDepth,
+                        isElevatedObject: isElevated
                     ) else {
                         return nil
                     }
@@ -277,8 +315,10 @@ final class VisionPipeline: ObservableObject {
                         xMeters: pos.xMeters,
                         zMeters: pos.zMeters,
                         clearanceMeters: pos.clearanceMeters,
+                        yawRadians: 0,
                         confidence: c.confidence,
-                        source: frame.extrinsics.position
+                        source: frame.extrinsics.position,
+                        trafficLightColor: c.trafficColor
                     )
                 }
 
@@ -287,10 +327,18 @@ final class VisionPipeline: ObservableObject {
                     source: frame.extrinsics.position,
                     timestamp: frame.timestamp
                 )
+                let dominantLight = smoothed.first(where: {
+                    $0.kind == .trafficLight && $0.trafficLightColor != nil && $0.trafficLightColor != .unknown
+                })?.trafficLightColor
+
                 self.updateFpsCounter()
 
                 DispatchQueue.main.async {
                     self.trackedObjects = smoothed
+                    self.activeTrafficLight = dominantLight
+                    if let updatedLanes {
+                        self.laneState = updatedLanes
+                    }
                 }
             } catch {
                 // Ignore transient frame errors
@@ -317,8 +365,67 @@ final class VisionPipeline: ObservableObject {
         case "motorcycle", "bicycle": return .motorbike
         case "bus", "truck": return .truck
         case "person": return .person
+        case "traffic light": return .trafficLight
+        case "stop sign": return .stopSign
         default: return nil
         }
+    }
+
+    /// Samples RGB intensities in the detected traffic light bounding box to determine Red / Yellow / Green.
+    private static func classifyTrafficLightColor(
+        pixelBuffer: CVPixelBuffer,
+        visionBox box: CGRect
+    ) -> TrafficLightColor {
+        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        let bytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer),
+              CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA
+        else { return .unknown }
+
+        let minX = max(0, Int(box.minX * CGFloat(width)))
+        let maxX = min(width - 1, Int(box.maxX * CGFloat(width)))
+        let topY = max(0, Int((1.0 - box.maxY) * CGFloat(height)))
+        let botY = min(height - 1, Int((1.0 - box.minY) * CGFloat(height)))
+        guard maxX > minX, botY > topY else { return .unknown }
+
+        var redScore: Float = 0
+        var yellowScore: Float = 0
+        var greenScore: Float = 0
+
+        let stepX = max(1, (maxX - minX) / 8)
+        let stepY = max(1, (botY - topY) / 12)
+
+        var y = topY
+        while y <= botY {
+            let rowPtr = base.advanced(by: y * bytesPerRow).assumingMemoryBound(to: UInt8.self)
+            var x = minX
+            while x <= maxX {
+                let offset = x * 4
+                let b = Float(rowPtr[offset])
+                let g = Float(rowPtr[offset + 1])
+                let r = Float(rowPtr[offset + 2])
+
+                if r > 170 && r > g * 1.45 && r > b * 1.45 {
+                    redScore += (r - max(g, b))
+                } else if r > 170 && g > 150 && b < 110 {
+                    yellowScore += (r + g) * 0.5 - b
+                } else if g > 165 && g > r * 1.25 && (g > b * 1.1 || b > 140) {
+                    greenScore += (g - r)
+                }
+                x += stepX
+            }
+            y += stepY
+        }
+
+        let peak = max(redScore, max(yellowScore, greenScore))
+        guard peak > 180 else { return .unknown }
+        if peak == redScore { return .red }
+        if peak == yellowScore { return .yellow }
+        return .green
     }
 }
 
@@ -341,10 +448,7 @@ private struct DepthMapSampler {
         }
     }
 
-    /// Samples a 3x3 grid in the lower-center torso/bumper area of a Vision boundingBox (bottom-left origin)
-    /// and returns the median inverse-depth value (higher = closer to camera).
     func sampleMedianInverseDepth(inVisionBox box: CGRect) -> Float? {
-        // Sample around center-X and 25%..55% up from the bottom of the object
         let uPoints: [Float] = [
             Float(box.midX - box.width * 0.12),
             Float(box.midX),
@@ -420,7 +524,6 @@ private struct DepthMapSampler {
         }
     }
 
-    /// IEEE-754 binary16 -> Float32 conversion (safe on both arm64 iPhone and x86_64 simulator).
     private static func halfToFloat(_ h: UInt16) -> Float {
         #if arch(arm64)
         return Float(Float16(bitPattern: h))
