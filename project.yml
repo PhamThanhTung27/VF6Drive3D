@@ -18,6 +18,26 @@ targets:
         optional: true
     info:
       path: VF6Drive3D/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: vi
+        CFBundleDisplayName: VF6Drive3D
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "2"
+        LSRequiresIPhoneOS: true
+        NSCameraUsageDescription: "Sử dụng camera sau (và camera UVC gắn ngoài) để nhận diện phương tiện và dựng cảnh 3D."
+        NSLocationWhenInUseUsageDescription: "Sử dụng GPS để hiển thị tốc độ xe và xoay bản đồ 3D theo hướng di chuyển."
+        NSMotionUsageDescription: "Sử dụng cảm biến IMU để hiệu chuẩn góc nghiêng camera và vẽ quỹ đạo lái cong."
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UIUserInterfaceStyle: Dark
+        UIViewControllerBasedStatusBarAppearance: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationLandscapeLeft
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationLandscapeLeft
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.vf6drive3d.app

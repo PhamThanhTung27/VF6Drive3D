@@ -60,8 +60,12 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             clean build
 
-      - name: Package unsigned IPA (ready for Sideloadly / AltServer / 3uTools)
+      - name: Verify Info.plist privacy keys & Package unsigned IPA
         run: |
+          plutil -p build/Build/Products/Release-iphoneos/VF6Drive3D.app/Info.plist
+          plutil -p build/Build/Products/Release-iphoneos/VF6Drive3D.app/Info.plist | grep -q "NSCameraUsageDescription"
+          plutil -p build/Build/Products/Release-iphoneos/VF6Drive3D.app/Info.plist | grep -q "NSLocationWhenInUseUsageDescription"
+          plutil -p build/Build/Products/Release-iphoneos/VF6Drive3D.app/Info.plist | grep -q "NSMotionUsageDescription"
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/VF6Drive3D.app Payload/
           zip -r VF6Drive3D.ipa Payload
