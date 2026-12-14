@@ -1,0 +1,48 @@
+workflows:
+  vf6drive3d-ios-ipa:
+    name: VF6Drive3D iOS IPA (Full CoreML)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Install XcodeGen & Python 3.11
+        script: |
+          brew install xcodegen python@3.11
+          xcodebuild -version
+
+      - name: Export CoreML models (YOLOv11n + DepthAnythingV2SmallF16)
+        script: |
+          /opt/homebrew/bin/python3.11 -m venv .venv
+          source .venv/bin/activate
+          pip install --upgrade pip
+          pip install "numpy<2" "torch==2.5.1" "torchvision==0.20.1" "coremltools>=8.0" ultralytics huggingface_hub
+          python scripts/export_models.py
+
+      - name: Generate Xcode project
+        script: |
+          xcodegen generate
+
+      - name: Build unsigned Release .app (arm64)
+        script: |
+          xcodebuild \
+            -project VF6Drive3D.xcodeproj \
+            -scheme VF6Drive3D \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            clean build
+
+      - name: Package unsigned VF6Drive3D.ipa
+        script: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/VF6Drive3D.app Payload/
+          zip -r VF6Drive3D.ipa Payload
+          ls -lh VF6Drive3D.ipa
+
+    artifacts:
+      - VF6Drive3D.ipa
