@@ -59,10 +59,10 @@ final class TelemetryManager: NSObject, ObservableObject, CLLocationManagerDeleg
                 guard let self, let motion else { return }
 
                 // Compute camera downward tilt from gravity vector when mounted upright/landscape
-                // on a dashboard holder: gravity.z ≈ 0 when vertical, positive when tilted downward.
+                // on a dashboard holder: gravity.z ≈ 0 when vertical, negative when back camera tilts downward.
                 let g = motion.gravity
                 let planarMag = max(0.001, hypot(g.x, g.y))
-                let cameraPitchDown = Float(atan2(g.z, planarMag))
+                let cameraPitchDown = Float(atan2(-g.z, planarMag))
 
                 // Vehicle yaw rate around the world vertical axis = dot(rotationRate, -gravity)
                 let rr = motion.rotationRate

@@ -37,7 +37,7 @@ final class VisionPipeline: ObservableObject {
     @Published var cameraHeightMeters: Float {
         didSet {
             lock.lock()
-            _cameraHeightMeters = cameraHeightMeters
+            lockedCameraHeightMeters = cameraHeightMeters
             lock.unlock()
             UserDefaults.standard.set(cameraHeightMeters, forKey: "vf6.cameraHeightMeters")
         }
@@ -46,7 +46,7 @@ final class VisionPipeline: ObservableObject {
     @Published var pitchOffsetDegrees: Float {
         didSet {
             lock.lock()
-            _pitchOffsetDegrees = pitchOffsetDegrees
+            lockedPitchOffsetDegrees = pitchOffsetDegrees
             lock.unlock()
             UserDefaults.standard.set(pitchOffsetDegrees, forKey: "vf6.pitchOffsetDegrees")
         }
@@ -55,17 +55,17 @@ final class VisionPipeline: ObservableObject {
     private let inferenceQueue = DispatchQueue(label: "vf6.coreml.queue", qos: .userInitiated)
     private let lock = NSLock()
     private var _isBusy = false
-    private var _cameraHeightMeters: Float
-    private var _pitchOffsetDegrees: Float
+    private var lockedCameraHeightMeters: Float
+    private var lockedPitchOffsetDegrees: Float
 
     private var yoloRequest: VNCoreMLRequest?
     private var depthRequest: VNCoreMLRequest?
     private let projector = Projector3D()
     private let tracker = ObjectTracker()
 
-    /// Online-calibrated scale factor converting DepthAnythingV2 inverse depth -> meters:
-    /// metricDepth ≈ depthScaleMeters / max(invDepth, eps)
-    private var depthScaleMeters: Float?
+    /// Online-calibrated scale factor per camera lens converting DepthAnythingV2 inverse depth -> meters:
+    /// metricDepth ≈ scale / max(invDepth, eps)
+    private var depthScaleByCamera: [CameraMountPosition: Float] = [:]
 
     private var frameCount = 0
     private var lastFpsTimestamp = CACurrentMediaTime()
@@ -75,8 +75,8 @@ final class VisionPipeline: ObservableObject {
         let savedPitch = UserDefaults.standard.object(forKey: "vf6.pitchOffsetDegrees") as? Float ?? 0.0
         self.cameraHeightMeters = savedHeight
         self.pitchOffsetDegrees = savedPitch
-        self._cameraHeightMeters = savedHeight
-        self._pitchOffsetDegrees = savedPitch
+        self.lockedCameraHeightMeters = savedHeight
+        self.lockedPitchOffsetDegrees = savedPitch
 
         loadModels()
     }
@@ -126,8 +126,8 @@ final class VisionPipeline: ObservableObject {
             return
         }
         _isBusy = true
-        let heightOverride = _cameraHeightMeters
-        let pitchOffsetDeg = _pitchOffsetDegrees
+        let heightOverride = lockedCameraHeightMeters
+        let pitchOffsetDeg = lockedPitchOffsetDegrees
         lock.unlock()
 
         let depthReq = self.depthRequest
@@ -229,17 +229,19 @@ final class VisionPipeline: ObservableObject {
                 if !scaleSamples.isEmpty {
                     scaleSamples.sort()
                     let medianScale = scaleSamples[scaleSamples.count / 2]
-                    if let current = self.depthScaleMeters {
-                        self.depthScaleMeters = current * 0.85 + medianScale * 0.15
+                    let camKey = frame.extrinsics.position
+                    if let current = self.depthScaleByCamera[camKey] {
+                        self.depthScaleByCamera[camKey] = current * 0.85 + medianScale * 0.15
                     } else {
-                        self.depthScaleMeters = medianScale
+                        self.depthScaleByCamera[camKey] = medianScale
                     }
                 }
 
                 // Pass 3: Fuse calibrated Depth + IPM into final 3D coordinates
+                let activeScale = self.depthScaleByCamera[frame.extrinsics.position]
                 let raw3D: [TrackedObject3D] = candidates.compactMap { c in
                     let metricDepth: Float? = {
-                        guard let scale = self.depthScaleMeters,
+                        guard let scale = activeScale,
                               let invD = c.invDepth,
                               invD > 0.03 else { return nil }
                         return scale / invD

@@ -157,6 +157,7 @@ private struct DrivingARViewContainer: UIViewRepresentable {
         private var isLowSpeed: Bool = true
         private var lastHybridMode: Bool?
         private var labelFrameCounter: Int = 0
+        private var hadPublishedLabels: Bool = false
 
         private let segmentCount = 14
         private let segmentLength: Float = 1.45
@@ -274,11 +275,21 @@ private struct DrivingARViewContainer: UIViewRepresentable {
 
             // 4. Project 3D object top-centers -> 2D SwiftUI distance labels (~30 Hz to keep SwiftUI light)
             labelFrameCounter += 1
-            if labelFrameCounter % 2 == 0, let arView {
+            if labelFrameCounter % 2 == 0, let arView, let cameraEntity {
+                if objectsByID.isEmpty {
+                    if hadPublishedLabels {
+                        hadPublishedLabels = false
+                        onProjectedLabels([])
+                    }
+                    return
+                }
+
                 var labels: [ProjectedObjectLabel] = []
                 labels.reserveCapacity(objectsByID.count)
 
                 for (id, rendered) in objectsByID {
+                    // Only project objects strictly in front of the virtual 3D camera
+                    guard rendered.entity.position.z < cameraEntity.position.z - 0.5 else { continue }
                     let h = dimensions(for: rendered.kind).y
                     let labelWorldPos = rendered.entity.position + SIMD3<Float>(0, h * 0.55 + 0.45, 0)
                     if let pt = arView.project(labelWorldPos) {
@@ -292,6 +303,7 @@ private struct DrivingARViewContainer: UIViewRepresentable {
                         )
                     }
                 }
+                hadPublishedLabels = !labels.isEmpty
                 onProjectedLabels(labels)
             }
         }

@@ -14,7 +14,7 @@ final class MultiCamManager: NSObject, ObservableObject {
     @Published var uvcLayoutPreset: Car360LayoutPreset = .quadSplit2x2 {
         didSet {
             lock.lock()
-            _uvcLayoutPreset = uvcLayoutPreset
+            lockedUvcLayoutPreset = uvcLayoutPreset
             lock.unlock()
             UserDefaults.standard.set(uvcLayoutPreset.rawValue, forKey: "vf6.uvcLayoutPreset")
         }
@@ -47,9 +47,10 @@ final class MultiCamManager: NSObject, ObservableObject {
     private let lock = NSLock()
 
     private var _isPiPEnabled = true
-    private var _uvcLayoutPreset: Car360LayoutPreset = .quadSplit2x2
+    private var lockedUvcLayoutPreset: Car360LayoutPreset = .quadSplit2x2
     private var uvcQuadIndex = 0
     private var lastPreviewTimestamp: CFTimeInterval = 0
+    private var orientationObserver: NSObjectProtocol?
 
     private var wideOutput: AVCaptureVideoDataOutput?
     private var ultraWideOutput: AVCaptureVideoDataOutput?
@@ -60,7 +61,24 @@ final class MultiCamManager: NSObject, ObservableObject {
         if let saved = UserDefaults.standard.string(forKey: "vf6.uvcLayoutPreset"),
            let preset = Car360LayoutPreset(rawValue: saved) {
             self.uvcLayoutPreset = preset
-            self._uvcLayoutPreset = preset
+            self.lockedUvcLayoutPreset = preset
+        }
+
+        orientationObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            let orientation = UIDevice.current.orientation
+            self?.videoQueue.async {
+                self?.updateConnectionsRotation(for: orientation)
+            }
+        }
+    }
+
+    deinit {
+        if let orientationObserver {
+            NotificationCenter.default.removeObserver(orientationObserver)
         }
     }
 
@@ -302,10 +320,27 @@ final class MultiCamManager: NSObject, ObservableObject {
         }
     }
 
-    private func configureLandscapeRotation(on connection: AVCaptureConnection) {
-        // 0° corresponds to landscape-right (camera lenses on top-left when dashboard-mounted)
-        if connection.isVideoRotationAngleSupported(0) {
-            connection.videoRotationAngle = 0
+    private func configureLandscapeRotation(on connection: AVCaptureConnection, angle: CGFloat = 0) {
+        if connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
+        }
+    }
+
+    private func updateConnectionsRotation(for deviceOrientation: UIDeviceOrientation) {
+        let angle: CGFloat
+        switch deviceOrientation {
+        case .landscapeRight:
+            angle = 180
+        case .landscapeLeft:
+            angle = 0
+        default:
+            return
+        }
+        if let conn = wideOutput?.connection(with: .video) {
+            configureLandscapeRotation(on: conn, angle: angle)
+        }
+        if let conn = ultraWideOutput?.connection(with: .video) {
+            configureLandscapeRotation(on: conn, angle: angle)
         }
     }
 
@@ -329,7 +364,7 @@ extension MultiCamManager: AVCaptureVideoDataOutputSampleBufferDelegate {
 
         if output == externalOutput {
             lock.lock()
-            let preset = _uvcLayoutPreset
+            let preset = lockedUvcLayoutPreset
             lock.unlock()
 
             let list = preset.extrinsicsList
