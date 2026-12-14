@@ -26,13 +26,19 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Set up Python 3.11 for CoreML export
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.bundle_coreml_models }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
       - name: Export CoreML models (YOLOv11n + DepthAnythingV2SmallF16)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.bundle_coreml_models }}
         run: |
-          python3 -m venv .venv
+          python -m venv .venv
           source .venv/bin/activate
           pip install --upgrade pip
-          pip install ultralytics huggingface_hub coremltools
+          pip install "numpy<2" "torch==2.5.1" "torchvision==0.20.1" "coremltools>=8.0" ultralytics huggingface_hub
           python scripts/export_models.py
 
       - name: Generate Xcode project
@@ -52,7 +58,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             clean build
 
-      - name: Package unsigned IPA (ready for Sideloadly / AltServer)
+      - name: Package unsigned IPA (ready for Sideloadly / AltServer / 3uTools)
         run: |
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/VF6Drive3D.app Payload/
