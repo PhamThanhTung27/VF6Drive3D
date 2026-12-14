@@ -136,6 +136,7 @@ final class MultiCamManager: NSObject, ObservableObject {
     }
 
     private func discoverExternalUVCDevice() -> AVCaptureDevice? {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return nil }
         let discovery = AVCaptureDevice.DiscoverySession(
             deviceTypes: [.external],
             mediaType: .video,

@@ -78,12 +78,17 @@ final class VisionPipeline: ObservableObject {
         self.lockedCameraHeightMeters = savedHeight
         self.lockedPitchOffsetDegrees = savedPitch
 
-        loadModels()
+        inferenceQueue.async { [weak self] in
+            self?.loadModels()
+        }
     }
 
     private func loadModels() {
         let config = MLModelConfiguration()
         config.computeUnits = .cpuAndNeuralEngine
+
+        var loadedYolo: VNCoreMLRequest?
+        var loadedDepth: VNCoreMLRequest?
 
         // 1. Load YOLOv11n object detector
         if let modelURL = findCompiledModel(named: ["yolo11n", "YOLOv11n"]),
@@ -91,8 +96,7 @@ final class VisionPipeline: ObservableObject {
            let vnModel = try? VNCoreMLModel(for: mlModel) {
             let req = VNCoreMLRequest(model: vnModel)
             req.imageCropAndScaleOption = .scaleFill
-            self.yoloRequest = req
-            self.isYoloModelLoaded = true
+            loadedYolo = req
         }
 
         // 2. Load DepthAnythingV2SmallF16 monocular depth estimator
@@ -105,8 +109,17 @@ final class VisionPipeline: ObservableObject {
            let vnModel = try? VNCoreMLModel(for: mlModel) {
             let req = VNCoreMLRequest(model: vnModel)
             req.imageCropAndScaleOption = .scaleFill
-            self.depthRequest = req
-            self.isDepthModelLoaded = true
+            loadedDepth = req
+        }
+
+        lock.lock()
+        self.yoloRequest = loadedYolo
+        self.depthRequest = loadedDepth
+        lock.unlock()
+
+        DispatchQueue.main.async { [weak self] in
+            self?.isYoloModelLoaded = (loadedYolo != nil)
+            self?.isDepthModelLoaded = (loadedDepth != nil)
         }
     }
 
@@ -128,9 +141,8 @@ final class VisionPipeline: ObservableObject {
         _isBusy = true
         let heightOverride = lockedCameraHeightMeters
         let pitchOffsetDeg = lockedPitchOffsetDegrees
-        lock.unlock()
-
         let depthReq = self.depthRequest
+        lock.unlock()
 
         inferenceQueue.async { [weak self] in
             guard let self else { return }

@@ -353,8 +353,8 @@ private struct DrivingARViewContainer: UIViewRepresentable {
             }
 
             // Subtle proximity halo ring around VF6 (radius ~2.8m)
-            let ringMesh = MeshResource.generateBox(size: [2.5, 0.015, 5.1], cornerRadius: 0.9)
-            let ringMat = UnlitMaterial(color: UIColor(red: 0.12, green: 0.72, blue: 0.98, alpha: 0.14))
+            let ringMesh = MeshResource.generatePlane(width: 2.5, depth: 5.1, cornerRadius: 0.9)
+            let ringMat = UnlitMaterial(color: UIColor(red: 0.12, green: 0.72, blue: 0.98, alpha: 0.16))
             let ring = ModelEntity(mesh: ringMesh, materials: [ringMat])
             ring.position = [0, 0.008, 0]
             root.addChild(ring)
